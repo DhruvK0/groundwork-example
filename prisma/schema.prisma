@@ -1,0 +1,436 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────── Foundation ─────────────
+
+model Organization {
+  id              String          @id @default(cuid())
+  name            String
+  targetMarginBps Int             @default(4000) // 40.00%
+  createdAt       DateTime        @default(now())
+  users           User[]
+  clients         Client[]
+  jobs            Job[]
+  catalogItems    CatalogItem[]
+  vendors         Vendor[]
+  assemblies      Assembly[]
+  auditLogs       AuditLog[]
+  units           UnitOfMeasure[]
+}
+
+enum Role {
+  OWNER
+  SALES
+  DESIGNER
+  ESTIMATOR
+  PM
+  CREW
+  OFFICE
+  GUEST
+}
+
+model User {
+  id          String          @id @default(cuid())
+  orgId       String
+  org         Organization    @relation(fields: [orgId], references: [id])
+  name        String
+  email       String          @unique
+  role        Role
+  title       String? // e.g. "Freelance designer"
+  active      Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  guestGrants GuestGrant[]
+  salesJobs   Job[]           @relation("JobSalesperson")
+  designJobs  Job[]           @relation("JobDesigner")
+  stageEvents JobStageEvent[]
+  attachments Attachment[]
+  comments    Comment[]
+  auditLogs   AuditLog[]
+}
+
+enum GuestScope {
+  VIEW_SCOPE
+  UPLOAD_FILES
+  COMMENT
+  VIEW_SCHEDULE
+}
+
+model GuestGrant {
+  id        String       @id @default(cuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id])
+  jobId     String
+  job       Job          @relation(fields: [jobId], references: [id])
+  scopes    GuestScope[]
+  createdAt DateTime     @default(now())
+  revokedAt DateTime?
+
+  @@unique([userId, jobId])
+}
+
+model Client {
+  id         String       @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id])
+  name       String
+  email      String?
+  phone      String?
+  notes      String?
+  createdAt  DateTime     @default(now())
+  properties Property[]
+  jobs       Job[]
+}
+
+model Property {
+  id       String  @id @default(cuid())
+  clientId String
+  client   Client  @relation(fields: [clientId], references: [id])
+  label    String? // "Main house", "Lake cabin"
+  street   String
+  city     String
+  state    String
+  zip      String
+  notes    String? // access, gate codes, dogs
+  jobs     Job[]
+}
+
+enum JobStage {
+  LEAD
+  SITE_VISIT
+  DESIGN
+  ESTIMATE
+  PROPOSAL_SENT
+  WON
+  LOST
+  CONTRACTED
+  SCHEDULED
+  IN_PROGRESS
+  SUBSTANTIALLY_COMPLETE
+  FINAL_INVOICE
+  CLOSED
+  WARRANTY
+  ARCHIVED
+}
+
+enum LeadSource {
+  WEB_FORM
+  PHONE
+  REFERRAL
+  REPEAT_CLIENT
+  HOME_SHOW
+  IMPORT
+  OTHER
+}
+
+enum LostReason {
+  PRICE
+  TIMING
+  COMPETITOR
+  NO_RESPONSE
+  NOT_A_FIT
+  OTHER
+}
+
+model Job {
+  id                   String          @id @default(cuid())
+  orgId                String
+  org                  Organization    @relation(fields: [orgId], references: [id])
+  number               Int // human job number, per org
+  name                 String
+  jobType              String // "Patio", "Retaining wall", "Outdoor kitchen", "Planting", ...
+  stage                JobStage        @default(LEAD)
+  clientId             String
+  client               Client          @relation(fields: [clientId], references: [id])
+  propertyId           String
+  property             Property        @relation(fields: [propertyId], references: [id])
+  salespersonId        String?
+  salesperson          User?           @relation("JobSalesperson", fields: [salespersonId], references: [id])
+  designerId           String?
+  designer             User?           @relation("JobDesigner", fields: [designerId], references: [id])
+  // lead / qualification fields (the job *is* the lead)
+  source               LeadSource      @default(OTHER)
+  sourceDetail         String?
+  budgetLowCents       Int?
+  budgetHighCents      Int?
+  desiredTiming        String?
+  decisionMakerPresent Boolean?
+  inServiceArea        Boolean?
+  description          String?
+  lostReason           LostReason?
+  lostNote             String?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  stageEvents          JobStageEvent[]
+  attachments          Attachment[]
+  comments             Comment[]
+  guestGrants          GuestGrant[]
+  estimates            Estimate[]
+
+  @@unique([orgId, number])
+}
+
+model JobStageEvent {
+  id        String    @id @default(cuid())
+  jobId     String
+  job       Job       @relation(fields: [jobId], references: [id])
+  fromStage JobStage?
+  toStage   JobStage
+  actorId   String
+  actor     User      @relation(fields: [actorId], references: [id])
+  reason    String?
+  at        DateTime  @default(now())
+}
+
+enum AttachmentKind {
+  PHOTO
+  DESIGN
+  PLAN
+  DOCUMENT
+  OTHER
+}
+
+model Attachment {
+  id         String         @id @default(cuid())
+  jobId      String
+  job        Job            @relation(fields: [jobId], references: [id])
+  uploaderId String
+  uploader   User           @relation(fields: [uploaderId], references: [id])
+  kind       AttachmentKind @default(OTHER)
+  filename   String
+  mime       String
+  sizeBytes  Int
+  storageKey String // path under /uploads
+  createdAt  DateTime       @default(now())
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id])
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  body      String
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id       String       @id @default(cuid())
+  orgId    String
+  org      Organization @relation(fields: [orgId], references: [id])
+  actorId  String?
+  actor    User?        @relation(fields: [actorId], references: [id])
+  entity   String // "Job", "Estimate", "EstimateLine", ...
+  entityId String
+  jobId    String? // denormalized for per-job history
+  action   String // "create", "update", "stage", "delete", ...
+  data     Json?
+  at       DateTime     @default(now())
+
+  @@index([jobId])
+  @@index([entity, entityId])
+}
+
+// ───────────── Estimating ─────────────
+
+enum Dimension {
+  COUNT
+  LENGTH
+  AREA
+  VOLUME
+  WEIGHT
+  TIME
+  PACKAGE // bag, pallet, roll ... (needs item-specific conversion)
+}
+
+model UnitOfMeasure {
+  code      String        @id // "sqft", "cuyd", "ton", "bag", ...
+  orgId     String?
+  org       Organization? @relation(fields: [orgId], references: [id])
+  name      String
+  dimension Dimension
+}
+
+model UnitConversion {
+  id       String       @id @default(cuid())
+  itemId   String? // null = universal
+  item     CatalogItem? @relation(fields: [itemId], references: [id])
+  fromUnit String
+  toUnit   String
+  factor   Decimal      @db.Decimal(18, 8) // 1 fromUnit = factor toUnit
+  note     String?
+
+  @@unique([itemId, fromUnit, toUnit])
+}
+
+model Vendor {
+  id           String        @id @default(cuid())
+  orgId        String
+  org          Organization  @relation(fields: [orgId], references: [id])
+  name         String
+  email        String?
+  phone        String?
+  prices       VendorPrice[]
+  preferredFor CatalogItem[]
+}
+
+enum ItemType {
+  MATERIAL
+  LABOR
+  EQUIPMENT
+  SUB
+  OTHER
+}
+
+model CatalogItem {
+  id                String              @id @default(cuid())
+  orgId             String
+  org               Organization        @relation(fields: [orgId], references: [id])
+  sku               String?
+  name              String
+  type              ItemType
+  category          String // "Aggregates", "Pavers", "Wall block", "Plants", "Labor"...
+  estUnit           String // unit estimates are written in
+  purchaseUnit      String // unit it is bought in
+  purchaseIncrement Decimal             @default(1) @db.Decimal(14, 4)
+  unitCostCents     Int // default cost per estUnit (burdened rate for labor)
+  markupBps         Int // default markup, 3500 = 35%
+  preferredVendorId String?
+  preferredVendor   Vendor?             @relation(fields: [preferredVendorId], references: [id])
+  notes             String?
+  active            Boolean             @default(true)
+  conversions       UnitConversion[]
+  vendorPrices      VendorPrice[]
+  components        AssemblyComponent[]
+  estimateLines     EstimateLine[]
+
+  @@unique([orgId, sku])
+}
+
+model VendorPrice {
+  id          String      @id @default(cuid())
+  vendorId    String
+  vendor      Vendor      @relation(fields: [vendorId], references: [id])
+  itemId      String
+  item        CatalogItem @relation(fields: [itemId], references: [id])
+  unit        String // usually purchaseUnit
+  costCents   Int
+  effectiveAt DateTime    @default(now())
+
+  @@index([itemId, vendorId, effectiveAt])
+}
+
+model Assembly {
+  id          String              @id @default(cuid())
+  orgId       String
+  org         Organization        @relation(fields: [orgId], references: [id])
+  name        String
+  category    String
+  description String?
+  primaryUnit String // what the assembly is "per", e.g. sqft
+  inputs      AssemblyInput[]
+  components  AssemblyComponent[]
+  lines       EstimateLine[]
+}
+
+model AssemblyInput {
+  id           String   @id @default(cuid())
+  assemblyId   String
+  assembly     Assembly @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+  key          String // identifier used in formulas
+  label        String
+  unit         String?
+  defaultValue Decimal  @db.Decimal(14, 4)
+  sort         Int      @default(0)
+
+  @@unique([assemblyId, key])
+}
+
+model AssemblyComponent {
+  id         String      @id @default(cuid())
+  assemblyId String
+  assembly   Assembly    @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+  itemId     String
+  item       CatalogItem @relation(fields: [itemId], references: [id])
+  qtyFormula String // in item's estUnit, e.g. "area * base_depth / 324"
+  wasteBps   Int         @default(0) // waste / compaction allowance
+  note       String?
+  sort       Int         @default(0)
+}
+
+enum EstimateStatus {
+  DRAFT
+  LOCKED
+}
+
+model Estimate {
+  id        String            @id @default(cuid())
+  jobId     String
+  job       Job               @relation(fields: [jobId], references: [id])
+  name      String
+  version   Int               @default(1)
+  status    EstimateStatus    @default(DRAFT)
+  isPrimary Boolean           @default(false)
+  notes     String?
+  lockedAt  DateTime?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  sections  EstimateSection[]
+  options   EstimateOption[]
+}
+
+enum OptionKind {
+  ALTERNATE // pick one within group
+  ADD_ON // optional extra
+}
+
+model EstimateOption {
+  id          String            @id @default(cuid())
+  estimateId  String
+  estimate    Estimate          @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+  name        String
+  kind        OptionKind
+  groupKey    String? // alternates sharing a group are mutually exclusive
+  description String?
+  sort        Int               @default(0)
+  sections    EstimateSection[]
+}
+
+model EstimateSection {
+  id         String          @id @default(cuid())
+  estimateId String
+  estimate   Estimate        @relation(fields: [estimateId], references: [id], onDelete: Cascade)
+  optionId   String?
+  option     EstimateOption? @relation(fields: [optionId], references: [id], onDelete: SetNull)
+  name       String
+  scopeNote  String?
+  sort       Int             @default(0)
+  lines      EstimateLine[]
+}
+
+model EstimateLine {
+  id            String          @id @default(cuid())
+  sectionId     String
+  section       EstimateSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  parentLineId  String?
+  parent        EstimateLine?   @relation("LineChildren", fields: [parentLineId], references: [id], onDelete: Cascade)
+  children      EstimateLine[]  @relation("LineChildren")
+  itemId        String?
+  item          CatalogItem?    @relation(fields: [itemId], references: [id])
+  assemblyId    String?
+  assembly      Assembly?       @relation(fields: [assemblyId], references: [id])
+  inputs        Json? // assembly inputs {key: number}
+  description   String
+  type          ItemType        @default(OTHER)
+  quantity      Decimal         @db.Decimal(14, 4)
+  unit          String
+  wasteBps      Int             @default(0)
+  unitCostCents Int             @default(0)
+  markupBps     Int             @default(0)
+  sort          Int             @default(0)
+}
