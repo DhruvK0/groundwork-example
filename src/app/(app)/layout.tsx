@@ -9,9 +9,15 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const internal = user.role !== "GUEST";
   const nav = internal
     ? [
-        ["/", "Dashboard"], ["/jobs", "Jobs"], ["/clients", "Clients"],
-        ...(user.role !== "CREW" ? [["/catalog", "Catalog"], ["/assemblies", "Assemblies"]] : []),
-        ...(["OWNER", "OFFICE"].includes(user.role) ? [["/audit", "Audit log"], ["/settings", "Team & settings"]] : []),
+        ...(user.role === "CREW" ? [["/crew", "Today"], ["/schedule", "Schedule"], ["/jobs", "Jobs"]] : [
+          ["/", "Dashboard"], ["/pipeline", "Pipeline"], ["/design", "Design"], ["/jobs", "Jobs"], ["/clients", "Clients"],
+          ["/schedule", "Schedule"], ["/crew", "Crew today"],
+          ["/catalog", "Catalog"], ["/assemblies", "Assemblies"],
+          ...(user.role !== "DESIGNER" ? [["/invoices", "Receivables"], ["/reports/wip", "WIP report"]] : []),
+          ...(["OWNER", "OFFICE", "SALES"].includes(user.role) ? [["/commissions", "Commissions"]] : []),
+          ["/warranty", "Warranty"],
+        ]),
+        ...(["OWNER", "OFFICE"].includes(user.role) ? [["/integrations/quickbooks", "QuickBooks"], ["/outbox", "Outbox"], ["/audit", "Audit log"], ["/settings", "Team & settings"]] : []),
       ]
     : [["/jobs", "My jobs"]];
   return (

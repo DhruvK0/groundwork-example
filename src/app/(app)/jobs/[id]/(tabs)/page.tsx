@@ -164,7 +164,7 @@ export default async function JobPage({ params, searchParams }: { params: Promis
                 {job.lostReason && (<><dt className="text-stone-500">Lost reason</dt><dd className="text-red-700">{job.lostReason.toLowerCase()} {job.lostNote && `· ${job.lostNote}`}</dd></>)}
               </dl>
               {job.description && <p className="mt-3 text-sm text-stone-700">{job.description}</p>}
-              <div className="mt-3 text-xs"><Link className="underline" href={`/clients/${job.clientId}`}>Client record</Link>{job.property.notes && <span className="text-stone-500"> · Site notes: {job.property.notes}</span>}</div>
+              <div className="mt-3 text-xs"><Link className="underline" href={`/clients/${job.clientId}`}>Client record</Link> · <a className="underline" href={`/portal/${job.client.portalToken}`} target="_blank">Client portal</a>{job.property.notes && <span className="text-stone-500"> · Site notes: {job.property.notes}</span>}</div>
             </Card>
           )}
           {guest && job.description && <Card title="Scope summary"><p className="text-sm">{job.description}</p></Card>}

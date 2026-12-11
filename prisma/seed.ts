@@ -177,7 +177,9 @@ async function main() {
       await db.siteVisit.create({ data: { jobId: job.id, assignedToId: j.sales, scheduledAt: when(1), completedAt: idx(target) > idx("SITE_VISIT") ? when(1) : null, checklist: { access: true, utilities: true, drainage: idx(target) > 1, grades: true, sun: true, hoa: false }, measurements: [{ label: "Main area", value: 400, unit: "sqft" }, { label: "Slope", value: 6, unit: "%" }], clientWishes: j.description, budgetNotes: `Budget ${j.budget[0]}–${j.budget[1]}` } });
     }
     if (idx(target) >= idx("DESIGN")) {
-      await db.designTask.create({ data: { jobId: job.id, title: "Master plan", brief: j.description, assigneeId: designer.id, status: idx(target) > idx("DESIGN") ? "APPROVED" : "CONCEPT", approvedAt: idx(target) > idx("DESIGN") ? when(3) : null, dueAt: addDays(when(2), 14) } });
+      const wall = await db.assembly.findFirst({ where: { orgId: org.id, name: "Segmental retaining wall" }, include: { inputs: true } });
+      const takeoff = target === "DESIGN" && wall ? [{ section: "Upper terrace wall", assemblyId: wall.id, inputs: Object.fromEntries(wall.inputs.map((i) => [i.key, Number(i.defaultValue)])) }] : undefined;
+      await db.designTask.create({ data: { jobId: job.id, title: "Master plan", brief: j.description, assigneeId: designer.id, takeoff, status: idx(target) > idx("DESIGN") ? "APPROVED" : "CONCEPT", approvedAt: idx(target) > idx("DESIGN") ? when(3) : null, dueAt: addDays(when(2), 14) } });
     }
     if (idx(target) <= idx("ESTIMATE") && j.stage !== "LOST") await db.followUp.create({ data: { jobId: job.id, ownerId: j.sales, dueAt: addDays(new Date(), j.age % 2 ? -2 : 3), note: idx(target) === idx("ESTIMATE") ? "Walk client through estimate" : "Confirm site visit time" } });
 

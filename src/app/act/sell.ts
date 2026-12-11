@@ -121,7 +121,7 @@ export async function sendProposalAction(f: FormData) {
 export async function importLeadsAction(f: FormData) {
   const { user, actor } = await ctx(); need(canManageJobs(actor));
   const file = f.get("file");
-  const text = file instanceof File ? await file.text() : s(f, "csv");
+  const text = file instanceof File && file.size > 0 ? await file.text() : s(f, "csv");
   const rows = parseCsv(text);
   if (rows.length < 2) fail("/pipeline/import", "No rows found. The first row must be headers.");
   const head = rows[0].map((h) => h.toLowerCase().trim());
