@@ -20,23 +20,40 @@ export async function createJob(db: PrismaClient, actor: { id: string; orgId: st
   });
 }
 
-export async function transitionJob(db: PrismaClient, actor: { id: string; orgId: string }, jobId: string, to: Stage, opts: { reason?: string | null; lostReason?: LostReason | null; at?: Date } = {}) {
-  return db.$transaction(async (tx) => {
-    const job = await tx.job.findFirstOrThrow({ where: { id: jobId, orgId: actor.orgId } });
-    const err = validateTransition({ from: job.stage, to, reason: opts.reason, lostReason: opts.lostReason });
-    if (err) throw new Error(err);
-    const updated = await tx.job.update({
-      where: { id: jobId },
-      data: {
-        stage: to,
-        lostReason: to === "LOST" ? opts.lostReason! : job.stage === "LOST" ? null : job.lostReason,
-        lostNote: to === "LOST" ? opts.reason ?? null : job.stage === "LOST" ? null : job.lostNote,
-      },
-    });
-    await tx.jobStageEvent.create({ data: { jobId, fromStage: job.stage, toStage: to, actorId: actor.id, reason: opts.reason ?? (opts.lostReason ? `Lost: ${opts.lostReason}` : null), at: opts.at } });
-    await audit(tx, { orgId: actor.orgId, actorId: actor.id, entity: "Job", entityId: jobId, jobId, action: "stage", data: { from: job.stage, to, reason: opts.reason, lostReason: opts.lostReason } });
-    return updated;
+export type TransitionOpts = { reason?: string | null; lostReason?: LostReason | null; at?: Date };
+type Hook = (tx: Prisma.TransactionClient, job: { id: string; orgId: string; jobType: string }, from: Stage, to: Stage, at: Date) => Promise<void>;
+const stageHooks: Hook[] = [];
+/** Modules register side effects of stage changes (e.g. warranty start) here. */
+export function onStageChange(h: Hook) { stageHooks.push(h); }
+
+export async function transitionJobTx(tx: Prisma.TransactionClient, actor: { id: string; orgId: string }, jobId: string, to: Stage, opts: TransitionOpts = {}) {
+  const job = await tx.job.findFirstOrThrow({ where: { id: jobId, orgId: actor.orgId } });
+  const err = validateTransition({ from: job.stage, to, reason: opts.reason, lostReason: opts.lostReason });
+  if (err) throw new Error(err);
+  const updated = await tx.job.update({
+    where: { id: jobId },
+    data: {
+      stage: to,
+      lostReason: to === "LOST" ? opts.lostReason! : job.stage === "LOST" ? null : job.lostReason,
+      lostNote: to === "LOST" ? opts.reason ?? null : job.stage === "LOST" ? null : job.lostNote,
+    },
   });
+  await tx.jobStageEvent.create({ data: { jobId, fromStage: job.stage, toStage: to, actorId: actor.id, reason: opts.reason ?? (opts.lostReason ? `Lost: ${opts.lostReason}` : null), at: opts.at } });
+  await audit(tx, { orgId: actor.orgId, actorId: actor.id, entity: "Job", entityId: jobId, jobId, action: "stage", data: { from: job.stage, to, reason: opts.reason, lostReason: opts.lostReason } });
+  for (const h of stageHooks) await h(tx, job, job.stage, to, opts.at ?? new Date());
+  return updated;
+}
+
+export async function transitionJob(db: PrismaClient, actor: { id: string; orgId: string }, jobId: string, to: Stage, opts: TransitionOpts = {}) {
+  return db.$transaction((tx) => transitionJobTx(tx, actor, jobId, to, opts), { timeout: 20000 });
+}
+
+/** Who acts when the client or the system triggers a change: the salesperson, else an owner. */
+export async function systemActor(db: Db, jobId: string) {
+  const job = await db.job.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.salespersonId) return { id: job.salespersonId, orgId: job.orgId };
+  const owner = await db.user.findFirstOrThrow({ where: { orgId: job.orgId, role: "OWNER" } });
+  return { id: owner.id, orgId: job.orgId };
 }
 
 // ───────── Catalog / vendor pricing ─────────
