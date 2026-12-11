@@ -29,10 +29,10 @@ npx tsx scripts/smoke.ts        # loads every screen as every role and every cli
 ## Deploy to Vercel
 
 1. On vercel.com: **Add New → Project**, import this GitHub repo. Framework preset: Next.js (detected). No settings to change.
-2. Before or after the first deploy, open the project's **Storage** tab and add a **Neon** Postgres database, connected to all environments. It sets `DATABASE_URL` and `DATABASE_URL_UNPOOLED`.
+2. Before or after the first deploy, open the project's **Storage** tab and add a Postgres database connected to all environments. **Prisma Postgres** (sets `DATABASE_URL` direct and `DATABASE_URL_POOLED`) and **Neon** (sets `DATABASE_URL` pooled and `DATABASE_URL_UNPOOLED`) both work.
 3. Deploy (or **Redeploy** if the first build ran before the database existed).
 
-The `vercel-build` script runs migrations over the unpooled connection, seeds the demo firm only if the database is empty, then builds. Redeploys keep your data; run `npm run seed` against the database to reset it.
+The `vercel-build` script runs migrations over the direct connection, seeds the demo firm only if the database is empty, then builds. Redeploys keep your data; run `npm run seed` against the database to reset it.
 Uploaded files are stored in Postgres (`FileBlob`), 4 MB per upload. Payments, QuickBooks and email stay in test/simulated mode until their keys are set.
 The sign-in picker is a demo: anyone with the URL can act as any user, so share the link only with people you trust (or turn on Vercel Deployment Protection).
 
