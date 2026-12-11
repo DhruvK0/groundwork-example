@@ -2,6 +2,12 @@ import { PrismaClient, Prisma } from "@prisma/client";
 import { ITEMS, VENDORS, ASSEMBLIES, MAT_MARKUP } from "./seed-data";
 import { UNIVERSAL_UNITS, UNIVERSAL_CONVERSIONS } from "../src/lib/units";
 import { createJob, transitionJob, addAssemblyLine, addItemLine, costPerEstUnit } from "../src/lib/services";
+import "../src/lib/closeout";
+import { reportIssue, completeWarrantyVisit } from "../src/lib/closeout";
+import { createProposal, sendProposal, signProposal, afterPayment } from "../src/lib/sell";
+import { billingItemAmounts, invoiceBillingItem, recordPayment, invoiceBalance } from "../src/lib/billing";
+import { scheduleBlock, createPurchaseOrders, receivePurchaseOrder, recordReceipt, addDays, dayOnly } from "../src/lib/build";
+import { createChangeOrder, coAddAssembly, coAddItem, sendChangeOrder, approveChangeOrder, coRemoveBaselineLine } from "../src/lib/changeorders";
 import type { Stage } from "../src/lib/lifecycle";
 
 const db = new PrismaClient();
@@ -9,10 +15,8 @@ const D = (n: number) => new Prisma.Decimal(n);
 const days = (n: number) => new Date(Date.now() - n * 86400000);
 
 async function reset() {
-  // order matters (FKs)
-  for (const t of ["AuditLog", "Comment", "Attachment", "JobStageEvent", "EstimateLine", "EstimateSection", "EstimateOption", "Estimate", "GuestGrant", "Job", "Property", "Client", "AssemblyComponent", "AssemblyInput", "Assembly", "VendorPrice", "UnitConversion", "CatalogItem", "Vendor", "UnitOfMeasure", "User", "Organization"]) {
-    await db.$executeRawUnsafe(`DELETE FROM "${t}"`);
-  }
+  const tables = await db.$queryRawUnsafe<{ tablename: string }[]>(`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> '_prisma_migrations'`);
+  await db.$executeRawUnsafe(`TRUNCATE ${tables.map((t) => `"${t.tablename}"`).join(", ")} CASCADE`);
 }
 
 async function main() {
@@ -29,10 +33,27 @@ async function main() {
   const estimator = await U("Riley Brooks", "riley@cedarstone.example", "ESTIMATOR", "Estimator");
   const pm = await U("Casey Morgan", "casey@cedarstone.example", "PM", "Production manager");
   await U("Pat Kim", "pat@cedarstone.example", "OFFICE", "Office & bookkeeping");
-  // 3 crews (crew entity arrives in Phase 4; leads seeded as users now)
-  await U("Diego Ramirez", "diego@cedarstone.example", "CREW", "Hardscape crew lead");
-  await U("Tom Becker", "tom@cedarstone.example", "CREW", "Planting crew lead");
-  await U("Lena Novak", "lena@cedarstone.example", "CREW", "Irrigation & lighting crew lead");
+  // 3 crews, each a lead + 2 members, with burdened hourly rates
+  const crewDefs = [
+    { name: "Hardscape crew", color: "#b86b3d", people: [["Diego Ramirez", "diego", "Hardscape crew lead", 5800], ["Marco Silva", "marco", "Hardscape installer", 4600], ["Jesse Park", "jesse", "Hardscape installer", 4400]] },
+    { name: "Planting crew", color: "#4b6b3c", people: [["Tom Becker", "tom", "Planting crew lead", 5200], ["Ava Lund", "ava", "Landscape installer", 4200], ["Noah Reyes", "noah", "Landscape installer", 4100]] },
+    { name: "Irrigation & lighting", color: "#2f6f8f", people: [["Lena Novak", "lena", "Irrigation & lighting lead", 5600], ["Omar Haddad", "omar", "Irrigation tech", 4800], ["Kai Thompson", "kai", "Lighting tech", 4700]] },
+  ] as const;
+  const crews: { id: string; name: string; members: string[] }[] = [];
+  for (const c of crewDefs) {
+    const crew = await db.crew.create({ data: { orgId: org.id, name: c.name, color: c.color, hoursPerWeek: 120 } });
+    const members: string[] = [];
+    for (const [k, [name, handle, title, rate]] of c.people.entries()) {
+      const u = await db.user.create({ data: { orgId: org.id, name, email: `${handle}@cedarstone.example`, role: "CREW", title, burdenedRateCents: rate } });
+      await db.crewMember.create({ data: { crewId: crew.id, userId: u.id, isLead: k === 0 } });
+      members.push(u.id);
+    }
+    crews.push({ id: crew.id, name: c.name, members });
+  }
+  await db.user.update({ where: { id: pm.id }, data: { burdenedRateCents: 6600 } });
+  // commission rules: Jordan 5% of price on signing (min 30% margin); Sam 12% of gross profit on collection
+  await db.commissionRule.create({ data: { userId: sales1.id, basis: "PRICE", rateBps: 500, minMarginBps: 3000, trigger: "ON_SIGNING" } });
+  await db.commissionRule.create({ data: { userId: sales2.id, basis: "GROSS_PROFIT", rateBps: 1200, trigger: "ON_COLLECTION" } });
   const freelancer = await U("Priya Natarajan", "priya@studio-pn.example", "GUEST", "Freelance designer");
 
   // ── Units ──
@@ -142,28 +163,155 @@ async function main() {
     await db.job.update({ where: { id: job.id }, data: { createdAt: days(j.age) } });
     await db.jobStageEvent.updateMany({ where: { jobId: job.id }, data: { at: days(j.age) } });
 
-    // walk the lifecycle
-    const target = j.stage === "LOST" ? "PROPOSAL_SENT" : j.stage;
-    const steps = PATH.slice(1, PATH.indexOf(target) + 1);
-    const actorFor = (s: Stage) => (["CONTRACTED", "SCHEDULED", "IN_PROGRESS", "SUBSTANTIALLY_COMPLETE", "CLOSED", "WARRANTY", "ARCHIVED"].includes(s) ? pm.id : s === "ESTIMATE" ? estimator.id : s === "FINAL_INVOICE" ? owner.id : j.sales);
-    const totalSteps = steps.length + (j.stage === "LOST" ? 1 : 0);
-    for (const [k, s] of steps.entries()) {
-      await transitionJob(db, { id: actorFor(s), orgId: org.id }, job.id, s, { at: days(Math.max(0, j.age - Math.round(((k + 1) * j.age) / (totalSteps + 1)))) });
+    // ── walk the lifecycle through the real services ──
+    const idx = (st: Stage) => PATH.indexOf(st);
+    const target: Stage = j.stage === "LOST" ? "PROPOSAL_SENT" : j.stage;
+    const T = idx(target);
+    // timeline: evenly spaced dates from creation to (almost) now
+    const nSteps = Math.max(1, T + (j.stage === "LOST" ? 1 : 0) + 1);
+    const when = (k: number) => days(Math.max(0, j.age - (k * j.age) / nSteps));
+    const A = (id: string) => ({ id, orgId: org.id });
+    const pre: Stage[] = j.sections ? ["SITE_VISIT", "DESIGN", "ESTIMATE"] : ["SITE_VISIT", "DESIGN"];
+    for (const [k, st] of pre.entries()) if (idx(st) <= T) await transitionJob(db, A(st === "ESTIMATE" ? estimator.id : j.sales), job.id, st, { at: when(k + 1) });
+    if (idx(target) >= idx("SITE_VISIT")) {
+      await db.siteVisit.create({ data: { jobId: job.id, assignedToId: j.sales, scheduledAt: when(1), completedAt: idx(target) > idx("SITE_VISIT") ? when(1) : null, checklist: { access: true, utilities: true, drainage: idx(target) > 1, grades: true, sun: true, hoa: false }, measurements: [{ label: "Main area", value: 400, unit: "sqft" }, { label: "Slope", value: 6, unit: "%" }], clientWishes: j.description, budgetNotes: `Budget ${j.budget[0]}–${j.budget[1]}` } });
     }
-    if (j.stage === "LOST") await transitionJob(db, { id: j.sales, orgId: org.id }, job.id, "LOST", { lostReason: "PRICE", reason: "Went with a lower bid; HOA delay pushed timing too.", at: days(10) });
+    if (idx(target) >= idx("DESIGN")) {
+      await db.designTask.create({ data: { jobId: job.id, title: "Master plan", brief: j.description, assigneeId: designer.id, status: idx(target) > idx("DESIGN") ? "APPROVED" : "CONCEPT", approvedAt: idx(target) > idx("DESIGN") ? when(3) : null, dueAt: addDays(when(2), 14) } });
+    }
+    if (idx(target) <= idx("ESTIMATE") && j.stage !== "LOST") await db.followUp.create({ data: { jobId: job.id, ownerId: j.sales, dueAt: addDays(new Date(), j.age % 2 ? -2 : 3), note: idx(target) === idx("ESTIMATE") ? "Walk client through estimate" : "Confirm site visit time" } });
 
-    // estimate
+    let estId: string | null = null;
     if (j.sections) {
-      const est = await db.estimate.create({ data: { jobId: job.id, name: "Estimate v1", isPrimary: true, status: PATH.indexOf(target) >= PATH.indexOf("PROPOSAL_SENT") ? "LOCKED" : "DRAFT", lockedAt: PATH.indexOf(target) >= PATH.indexOf("PROPOSAL_SENT") ? days(Math.round(j.age / 2)) : null } });
+      const est = await db.estimate.create({ data: { jobId: job.id, name: "Estimate v1", isPrimary: true } });
+      estId = est.id;
       const optId: Record<string, string> = {};
       for (const [k, o] of (j.options ?? []).entries()) optId[o.key] = (await db.estimateOption.create({ data: { estimateId: est.id, name: o.name, kind: o.kind, groupKey: o.group ?? null, sort: k } })).id;
       const ctx = { orgId: org.id, actorId: estimator.id, jobId: job.id };
-      for (const [k, s] of j.sections.entries()) {
-        const sec = await db.estimateSection.create({ data: { estimateId: est.id, name: s.name, optionId: s.option ? optId[s.option] : null, sort: k } });
+      for (const [k, sct] of j.sections.entries()) {
+        const sec = await db.estimateSection.create({ data: { estimateId: est.id, name: sct.name, optionId: sct.option ? optId[sct.option] : null, sort: k, scopeNote: `${sct.name}: complete installation per approved plan.` } });
         let n = 0;
-        for (const [name, inputs] of s.asm ?? []) await addAssemblyLine(db, ctx, sec.id, asmId[name], inputs, n++);
-        for (const [sku, q] of s.items ?? []) await addItemLine(db, ctx, sec.id, itemId[sku], q, n++);
+        for (const [name, inputs] of sct.asm ?? []) await addAssemblyLine(db, ctx, sec.id, asmId[name], inputs, n++);
+        for (const [sku, q] of sct.items ?? []) await addItemLine(db, ctx, sec.id, itemId[sku], q, n++);
       }
+    }
+    if (estId && T >= idx("PROPOSAL_SENT")) {
+      const prop = await db.$transaction((tx) => createProposal(tx, A(j.sales), estId!, { intro: `Thank you for the chance to design and build your ${j.jobType.toLowerCase()} project.` }));
+      await db.$transaction((tx) => sendProposal(tx, A(j.sales), prop.id, when(4)));
+      if (j.stage === "LOST") await transitionJob(db, A(j.sales), job.id, "LOST", { lostReason: "PRICE", reason: "Went with a lower bid; HOA delay pushed timing too.", at: when(5) });
+      if (T >= idx("WON")) {
+        const opts = j.options?.filter((o) => o.kind === "ADD_ON").map((o) => o.key) ?? [];
+        const optRows = await db.estimateOption.findMany({ where: { estimateId: estId } });
+        const sel = optRows.filter((o) => opts.some((k) => o.name.toLowerCase().includes(k))).map((o) => o.id);
+        const { depositInvoice } = await db.$transaction((tx) => signProposal(tx, prop.token, sel, { signerName: j.client, signerEmail: j.email, method: "TYPED", typedName: j.client, consent: true, ip: "203.0.113.10", userAgent: "seed", at: when(5) }), { timeout: 30000 });
+        if (T >= idx("CONTRACTED") && depositInvoice) {
+          await db.$transaction(async (tx) => {
+            const p = await recordPayment(tx, A(owner.id), depositInvoice.id, { amountCents: depositInvoice.totalCents, method: i % 2 ? "ACH" : "CARD", reference: "seed", testMode: true, at: when(6) });
+            await afterPayment(tx, p.invoiceId, when(6));
+          }, { timeout: 30000 });
+        }
+      }
+    }
+    // build phase
+    if (T >= idx("SCHEDULED")) {
+      const crewFor = (title: string) => /plant|lawn|garden|restoration/i.test(title) ? crews[1] : /irrig|light/i.test(title) ? crews[2] : crews[0];
+      const tasks = await db.task.findMany({ where: { jobId: job.id }, orderBy: { sort: "asc" } });
+      let start = dayOnly(T >= idx("IN_PROGRESS") ? when(7) : addDays(new Date(), 5 + i));
+      await db.$transaction(async (tx) => {
+        for (const t of tasks) {
+          const len = Math.max(1, Math.ceil(Number(t.estimatedHours) / 24)); // 3 people × 8h
+          await scheduleBlock(tx, A(pm.id), { jobId: job.id, crewId: crewFor(t.title).id, startDate: start, endDate: addDays(start, len - 1), taskId: t.id });
+          start = addDays(start, len);
+        }
+      });
+      await transitionJob(db, A(pm.id), job.id, "SCHEDULED", { at: when(7) });
+    }
+    if (T >= idx("IN_PROGRESS")) {
+      await transitionJob(db, A(pm.id), job.id, "IN_PROGRESS", { at: when(8) });
+      await db.$transaction(async (tx) => {
+        const { items } = await billingItemAmounts(tx, job.id);
+        const m = items.find((x) => x.trigger === "IN_PROGRESS" && !x.invoiceId);
+        if (m) { const inv = await invoiceBillingItem(tx, A(owner.id), m.id, { send: true, at: when(8) }); if (T >= idx("SUBSTANTIALLY_COMPLETE")) await recordPayment(tx, A(owner.id), inv.id, { amountCents: inv.totalCents, method: "CHECK", reference: `#${1200 + i}`, at: addDays(when(8), 9) }); }
+        await createPurchaseOrders(tx, A(pm.id), job.id);
+        const pos = await tx.purchaseOrder.findMany({ where: { jobId: job.id } });
+        const variance = [1.04, 0.97, 1.12, 0.99, 1.02][i % 5];
+        for (const po of pos) {
+          const lines = await tx.purchaseOrderLine.findMany({ where: { poId: po.id } });
+          const amt = Math.round(lines.reduce((a, l) => a + Number(l.quantity) * l.unitCostCents, 0) * variance);
+          await tx.purchaseOrder.update({ where: { id: po.id }, data: { status: "ORDERED", orderedAt: when(7) } });
+          await receivePurchaseOrder(tx, A(pm.id), po.id, { amountCents: amt, at: when(8) });
+        }
+        // equipment rental & subs as receipts
+        const eq = (await tx.contractBaseline.findUniqueOrThrow({ where: { jobId: job.id } }));
+        const snap = eq.snapshot as unknown as { sections: { lines: { type: string; quantity: number; unitCostCents: number; wasteBps: number }[] }[] };
+        const eqCost = snap.sections.flatMap((x) => x.lines).filter((l) => l.type === "EQUIPMENT").reduce((a, l) => a + l.quantity * (1 + l.wasteBps / 10000) * l.unitCostCents, 0);
+        if (eqCost > 0) await recordReceipt(tx, A(pm.id), { jobId: job.id, vendorId: vendorId.rent, amountCents: Math.round(eqCost * variance), description: "Equipment rental & disposal", at: when(8), type: "EQUIPMENT" });
+        const subCost = snap.sections.flatMap((x) => x.lines).filter((l) => l.type === "SUB").reduce((a, l) => a + l.quantity * l.unitCostCents, 0);
+        if (subCost > 0) await recordReceipt(tx, A(pm.id), { jobId: job.id, amountCents: Math.round(subCost), description: "Subcontractor invoices (gas, electric)", at: when(9), type: "SUB" });
+      }, { timeout: 60000 });
+      // time entries: % of estimated hours done by stage, with a per-job productivity factor
+      const done = T >= idx("FINAL_INVOICE") ? 1 : T >= idx("SUBSTANTIALLY_COMPLETE") ? 0.96 : 0.5;
+      const productivity = [1.08, 0.94, 1.18, 1.0, 0.97][i % 5];
+      const blocks = await db.scheduleBlock.findMany({ where: { jobId: job.id }, include: { task: true, crew: { include: { members: true } } }, orderBy: { startDate: "asc" } });
+      for (const b of blocks) {
+        let hours = Number(b.task?.estimatedHours ?? 0) * done * productivity;
+        let day = dayOnly(b.startDate);
+        while (hours > 0.25) {
+          for (const mem of b.crew.members) {
+            const h = Math.min(8, hours / b.crew.members.length + 0.0001);
+            const inAt = new Date(+day + 7 * 3600000);
+            const u = await db.user.findUniqueOrThrow({ where: { id: mem.userId } });
+            const te = await db.timeEntry.create({ data: { jobId: job.id, userId: mem.userId, taskId: b.taskId, clockIn: inAt, clockOut: new Date(+inAt + h * 3600000), rateCents: u.burdenedRateCents! } });
+            await db.costEntry.create({ data: { jobId: job.id, type: "LABOR", amountCents: Math.round(h * u.burdenedRateCents!), date: te.clockOut!, description: `${u.name}: ${h.toFixed(2)} h`, taskId: b.taskId, timeEntryId: te.id } });
+          }
+          hours -= Math.min(8 * b.crew.members.length, hours);
+          await db.dailyLog.create({ data: { jobId: job.id, authorId: b.crew.members[0].userId, crewId: b.crewId, date: day, weather: ["Sunny, 68°F", "Overcast, 55°F", "Light rain AM, 61°F"][+day % 3], notes: `${b.task?.title ?? "Work"}: progress on schedule.`, crewSize: b.crew.members.length } });
+          day = addDays(day, 1);
+          if (+day > Date.now()) break;
+        }
+        if (b.taskId && done >= 0.96) await db.task.update({ where: { id: b.taskId }, data: { status: "DONE" } });
+        else if (b.taskId) await db.task.update({ where: { id: b.taskId }, data: { status: "IN_PROGRESS" } });
+      }
+      // change orders on the in-progress job: one approved (adds lighting), one sent and waiting
+      if (j.stage === "IN_PROGRESS") {
+        const co1 = await db.$transaction(async (tx) => {
+          const co = await createChangeOrder(tx, A(pm.id), job.id, { title: "Add path lighting along terrace", reason: "Client request at walkthrough", scheduleImpactDays: 2 });
+          await coAddAssembly(tx, co.id, asmId["Low-voltage lighting"], { path: 6, up: 2 }, "Lighting");
+          await sendChangeOrder(tx, A(pm.id), co.id);
+          return co;
+        });
+        await db.$transaction((tx) => approveChangeOrder(tx, co1.id, { signature: { signerName: j.client, method: "TYPED", typedName: j.client, consent: true, ip: "203.0.113.10", userAgent: "seed" } }), { timeout: 30000 });
+        await db.$transaction(async (tx) => {
+          const co = await createChangeOrder(tx, A(pm.id), job.id, { title: "Swap 6 perennials for 2 ornamental trees", reason: "Client wants more height", scheduleImpactDays: 0 });
+          await coAddItem(tx, co.id, itemId["PL-ORN"], 2, "Gardens");
+          await coAddItem(tx, co.id, itemId["LB-LAND"], 3, "Gardens");
+          const b = await tx.contractBaseline.findUniqueOrThrow({ where: { jobId: job.id } });
+          const per = (b.snapshot as unknown as { sections: { lines: { id: string; itemId: string | null }[] }[] }).sections.flatMap((x) => x.lines).find((l) => l.itemId === itemId["PL-PER"]);
+          if (per) await coRemoveBaselineLine(tx, co.id, per.id, 6 / 120);
+          await sendChangeOrder(tx, A(pm.id), co.id);
+        });
+      }
+    }
+    if (T >= idx("SUBSTANTIALLY_COMPLETE")) {
+      await transitionJob(db, A(pm.id), job.id, "SUBSTANTIALLY_COMPLETE", { at: when(9) });
+      await db.$transaction(async (tx) => {
+        const { items } = await billingItemAmounts(tx, job.id);
+        const m = items.find((x) => x.trigger === "SUBSTANTIALLY_COMPLETE" && !x.invoiceId);
+        if (m) { const inv = await invoiceBillingItem(tx, A(owner.id), m.id, { send: true, at: when(9) }); if (T >= idx("CLOSED")) await recordPayment(tx, A(owner.id), inv.id, { amountCents: inv.totalCents, method: "ACH", at: addDays(when(9), 6) }); }
+      });
+    }
+    if (T >= idx("FINAL_INVOICE")) {
+      await transitionJob(db, A(owner.id), job.id, "FINAL_INVOICE", { at: when(10) });
+      await db.$transaction(async (tx) => {
+        const { items } = await billingItemAmounts(tx, job.id);
+        const f = items.find((x) => x.kind === "FINAL" && !x.invoiceId);
+        if (f) { const inv = await invoiceBillingItem(tx, A(owner.id), f.id, { send: true, at: when(10) }); if (T >= idx("CLOSED")) { const { balance } = await invoiceBalance(tx, inv.id); await recordPayment(tx, A(owner.id), inv.id, { amountCents: balance, method: "CHECK", reference: `#${1300 + i}`, at: addDays(when(10), 5) }); } }
+      });
+    }
+    for (const st of ["CLOSED", "WARRANTY", "ARCHIVED"] as Stage[]) if (T >= idx(st)) await transitionJob(db, A(pm.id), job.id, st, { at: when(idx(st) - 1) });
+    if (j.stage === "WARRANTY") {
+      const v = await db.$transaction((tx) => reportIssue(tx, job.id, "Two wall caps have come loose near the steps.", j.client));
+      await db.$transaction((tx) => completeWarrantyVisit(tx, A(pm.id), v.id, "Re-glued caps with masonry adhesive.", 18000, days(3)));
     }
 
     // guest grant: freelance designer on the design-stage job only
@@ -172,7 +320,10 @@ async function main() {
       await db.comment.create({ data: { jobId: job.id, authorId: freelancer.id, body: "Uploaded concept A with two wall alignments. Lower terrace stays out of the shoreline buffer." } });
     }
   }
-  const counts = { items: await db.catalogItem.count(), assemblies: await db.assembly.count(), jobs: await db.job.count(), lines: await db.estimateLine.count() };
+  // a little history for the owner: paid one commission, one QBO simulated sync left for the demo
+  const firstAccrual = await db.commissionAccrual.findFirst({ orderBy: { earnedAt: "asc" } });
+  if (firstAccrual) await db.commissionAccrual.update({ where: { id: firstAccrual.id }, data: { paidAt: days(20) } });
+  const counts = { items: await db.catalogItem.count(), assemblies: await db.assembly.count(), jobs: await db.job.count(), lines: await db.estimateLine.count(), invoices: await db.invoice.count(), payments: await db.payment.count(), timeEntries: await db.timeEntry.count(), cos: await db.changeOrder.count(), accruals: await db.commissionAccrual.count() };
   console.log("Seeded", counts);
 }
 

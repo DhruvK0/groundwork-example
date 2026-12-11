@@ -3,14 +3,15 @@ import { useState } from "react";
 
 type A = { id: string; name: string; category: string; inputs: { key: string; label: string; unit: string | null; defaultValue: number }[] };
 
-export function AssemblyPicker({ assemblies, sectionId, action }: { assemblies: A[]; sectionId: string; action: (f: FormData) => void }) {
+export function AssemblyPicker({ assemblies, sectionId, action, hiddenName = "sectionId", extra, label = "Add assembly" }: { assemblies: A[]; sectionId: string; action: (f: FormData) => void; hiddenName?: string; extra?: React.ReactNode; label?: string }) {
   const [id, setId] = useState("");
   const a = assemblies.find((x) => x.id === id);
   return (
     <form action={action} className="flex flex-wrap items-end gap-2">
-      <input type="hidden" name="sectionId" value={sectionId} />
+      <input type="hidden" name={hiddenName} value={sectionId} />
+      {extra}
       <div>
-        <label className="lbl">Add assembly</label>
+        <label className="lbl">{label}</label>
         <select className="inp" name="assemblyId" value={id} onChange={(e) => setId(e.target.value)} required>
           <option value="">Choose…</option>
           {assemblies.map((x) => <option key={x.id} value={x.id}>{x.category}: {x.name}</option>)}

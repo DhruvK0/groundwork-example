@@ -10,18 +10,35 @@ datasource db {
 // ───────────── Foundation ─────────────
 
 model Organization {
-  id              String          @id @default(cuid())
-  name            String
-  targetMarginBps Int             @default(4000) // 40.00%
-  createdAt       DateTime        @default(now())
-  users           User[]
-  clients         Client[]
-  jobs            Job[]
-  catalogItems    CatalogItem[]
-  vendors         Vendor[]
-  assemblies      Assembly[]
-  auditLogs       AuditLog[]
-  units           UnitOfMeasure[]
+  id                String            @id @default(cuid())
+  name              String
+  targetMarginBps   Int               @default(4000) // 40.00%
+  slug              String            @unique @default(cuid())
+  depositBps        Int               @default(3000)
+  passCardFees      Boolean           @default(false)
+  cardFeeBps        Int               @default(290)
+  cardFeeFixedCents Int               @default(30)
+  achFeeBps         Int               @default(80)
+  achFeeCapCents    Int               @default(500)
+  proposalTerms     String?
+  warrantyMonths    Json?
+  qboRealmId        String?
+  qboAccessToken    String?
+  qboRefreshToken   String?
+  qboTokenExpiresAt DateTime?
+  qboItemMap        Json?
+  createdAt         DateTime          @default(now())
+  users             User[]
+  clients           Client[]
+  jobs              Job[]
+  catalogItems      CatalogItem[]
+  vendors           Vendor[]
+  assemblies        Assembly[]
+  auditLogs         AuditLog[]
+  units             UnitOfMeasure[]
+  crews             Crew[]
+  integrationSyncs  IntegrationSync[]
+  outboxMessages    OutboxMessage[]
 }
 
 enum Role {
@@ -36,22 +53,31 @@ enum Role {
 }
 
 model User {
-  id          String          @id @default(cuid())
-  orgId       String
-  org         Organization    @relation(fields: [orgId], references: [id])
-  name        String
-  email       String          @unique
-  role        Role
-  title       String? // e.g. "Freelance designer"
-  active      Boolean         @default(true)
-  createdAt   DateTime        @default(now())
-  guestGrants GuestGrant[]
-  salesJobs   Job[]           @relation("JobSalesperson")
-  designJobs  Job[]           @relation("JobDesigner")
-  stageEvents JobStageEvent[]
-  attachments Attachment[]
-  comments    Comment[]
-  auditLogs   AuditLog[]
+  id                 String              @id @default(cuid())
+  orgId              String
+  org                Organization        @relation(fields: [orgId], references: [id])
+  name               String
+  email              String              @unique
+  role               Role
+  title              String? // e.g. "Freelance designer"
+  active             Boolean             @default(true)
+  burdenedRateCents  Int?
+  createdAt          DateTime            @default(now())
+  guestGrants        GuestGrant[]
+  salesJobs          Job[]               @relation("JobSalesperson")
+  designJobs         Job[]               @relation("JobDesigner")
+  stageEvents        JobStageEvent[]
+  attachments        Attachment[]
+  comments           Comment[]
+  auditLogs          AuditLog[]
+  followUps          FollowUp[]
+  siteVisits         SiteVisit[]
+  designTasks        DesignTask[]
+  crewMembers        CrewMember[]
+  dailyLogs          DailyLog[]
+  timeEntries        TimeEntry[]
+  commissionRules    CommissionRule[]
+  commissionAccruals CommissionAccrual[]
 }
 
 enum GuestScope {
@@ -75,16 +101,17 @@ model GuestGrant {
 }
 
 model Client {
-  id         String       @id @default(cuid())
-  orgId      String
-  org        Organization @relation(fields: [orgId], references: [id])
-  name       String
-  email      String?
-  phone      String?
-  notes      String?
-  createdAt  DateTime     @default(now())
-  properties Property[]
-  jobs       Job[]
+  id          String       @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id])
+  name        String
+  email       String?
+  phone       String?
+  notes       String?
+  portalToken String       @unique @default(cuid())
+  createdAt   DateTime     @default(now())
+  properties  Property[]
+  jobs        Job[]
 }
 
 model Property {
@@ -138,23 +165,23 @@ enum LostReason {
 }
 
 model Job {
-  id                   String          @id @default(cuid())
+  id                   String              @id @default(cuid())
   orgId                String
-  org                  Organization    @relation(fields: [orgId], references: [id])
+  org                  Organization        @relation(fields: [orgId], references: [id])
   number               Int // human job number, per org
   name                 String
   jobType              String // "Patio", "Retaining wall", "Outdoor kitchen", "Planting", ...
-  stage                JobStage        @default(LEAD)
+  stage                JobStage            @default(LEAD)
   clientId             String
-  client               Client          @relation(fields: [clientId], references: [id])
+  client               Client              @relation(fields: [clientId], references: [id])
   propertyId           String
-  property             Property        @relation(fields: [propertyId], references: [id])
+  property             Property            @relation(fields: [propertyId], references: [id])
   salespersonId        String?
-  salesperson          User?           @relation("JobSalesperson", fields: [salespersonId], references: [id])
+  salesperson          User?               @relation("JobSalesperson", fields: [salespersonId], references: [id])
   designerId           String?
-  designer             User?           @relation("JobDesigner", fields: [designerId], references: [id])
+  designer             User?               @relation("JobDesigner", fields: [designerId], references: [id])
   // lead / qualification fields (the job *is* the lead)
-  source               LeadSource      @default(OTHER)
+  source               LeadSource          @default(OTHER)
   sourceDetail         String?
   budgetLowCents       Int?
   budgetHighCents      Int?
@@ -164,13 +191,32 @@ model Job {
   description          String?
   lostReason           LostReason?
   lostNote             String?
-  createdAt            DateTime        @default(now())
-  updatedAt            DateTime        @updatedAt
+  retainageBps         Int                 @default(0)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
   stageEvents          JobStageEvent[]
   attachments          Attachment[]
   comments             Comment[]
   guestGrants          GuestGrant[]
   estimates            Estimate[]
+  followUps            FollowUp[]
+  siteVisits           SiteVisit[]
+  designTasks          DesignTask[]
+  proposals            Proposal[]
+  contractBaseline     ContractBaseline?
+  scheduleBlocks       ScheduleBlock[]
+  tasks                Task[]
+  dailyLogs            DailyLog[]
+  timeEntries          TimeEntry[]
+  purchaseOrders       PurchaseOrder[]
+  materialReceipts     MaterialReceipt[]
+  changeOrders         ChangeOrder[]
+  costEntries          CostEntry[]
+  billingItems         BillingItem[]
+  invoices             Invoice[]
+  commissionAccruals   CommissionAccrual[]
+  warrantyPeriod       WarrantyPeriod?
+  warrantyVisits       WarrantyVisit[]
 
   @@unique([orgId, number])
 }
@@ -196,17 +242,23 @@ enum AttachmentKind {
 }
 
 model Attachment {
-  id         String         @id @default(cuid())
-  jobId      String
-  job        Job            @relation(fields: [jobId], references: [id])
-  uploaderId String
-  uploader   User           @relation(fields: [uploaderId], references: [id])
-  kind       AttachmentKind @default(OTHER)
-  filename   String
-  mime       String
-  sizeBytes  Int
-  storageKey String // path under /uploads
-  createdAt  DateTime       @default(now())
+  id             String          @id @default(cuid())
+  jobId          String
+  job            Job             @relation(fields: [jobId], references: [id])
+  uploaderId     String
+  uploader       User            @relation(fields: [uploaderId], references: [id])
+  kind           AttachmentKind  @default(OTHER)
+  filename       String
+  mime           String
+  sizeBytes      Int
+  storageKey     String // path under /uploads
+  version        Int             @default(1)
+  createdAt      DateTime        @default(now())
+  designTask     DesignTask?     @relation(fields: [designTaskId], references: [id])
+  designTaskId   String?
+  clientComments ClientComment[]
+  dailyLog       DailyLog?       @relation(fields: [dailyLogId], references: [id])
+  dailyLogId     String?
 }
 
 model Comment {
@@ -269,14 +321,17 @@ model UnitConversion {
 }
 
 model Vendor {
-  id           String        @id @default(cuid())
-  orgId        String
-  org          Organization  @relation(fields: [orgId], references: [id])
-  name         String
-  email        String?
-  phone        String?
-  prices       VendorPrice[]
-  preferredFor CatalogItem[]
+  id               String            @id @default(cuid())
+  orgId            String
+  org              Organization      @relation(fields: [orgId], references: [id])
+  name             String
+  email            String?
+  phone            String?
+  prices           VendorPrice[]
+  preferredFor     CatalogItem[]
+  purchaseOrders   PurchaseOrder[]
+  materialReceipts MaterialReceipt[]
+  costEntries      CostEntry[]
 }
 
 enum ItemType {
@@ -288,26 +343,28 @@ enum ItemType {
 }
 
 model CatalogItem {
-  id                String              @id @default(cuid())
-  orgId             String
-  org               Organization        @relation(fields: [orgId], references: [id])
-  sku               String?
-  name              String
-  type              ItemType
-  category          String // "Aggregates", "Pavers", "Wall block", "Plants", "Labor"...
-  estUnit           String // unit estimates are written in
-  purchaseUnit      String // unit it is bought in
-  purchaseIncrement Decimal             @default(1) @db.Decimal(14, 4)
-  unitCostCents     Int // default cost per estUnit (burdened rate for labor)
-  markupBps         Int // default markup, 3500 = 35%
-  preferredVendorId String?
-  preferredVendor   Vendor?             @relation(fields: [preferredVendorId], references: [id])
-  notes             String?
-  active            Boolean             @default(true)
-  conversions       UnitConversion[]
-  vendorPrices      VendorPrice[]
-  components        AssemblyComponent[]
-  estimateLines     EstimateLine[]
+  id                 String              @id @default(cuid())
+  orgId              String
+  org                Organization        @relation(fields: [orgId], references: [id])
+  sku                String?
+  name               String
+  type               ItemType
+  category           String // "Aggregates", "Pavers", "Wall block", "Plants", "Labor"...
+  estUnit            String // unit estimates are written in
+  purchaseUnit       String // unit it is bought in
+  purchaseIncrement  Decimal             @default(1) @db.Decimal(14, 4)
+  unitCostCents      Int // default cost per estUnit (burdened rate for labor)
+  markupBps          Int // default markup, 3500 = 35%
+  preferredVendorId  String?
+  preferredVendor    Vendor?             @relation(fields: [preferredVendorId], references: [id])
+  notes              String?
+  active             Boolean             @default(true)
+  conversions        UnitConversion[]
+  vendorPrices       VendorPrice[]
+  components         AssemblyComponent[]
+  estimateLines      EstimateLine[]
+  purchaseOrderLines PurchaseOrderLine[]
+  changeOrderLines   ChangeOrderLine[]
 
   @@unique([orgId, sku])
 }
@@ -336,6 +393,7 @@ model Assembly {
   inputs      AssemblyInput[]
   components  AssemblyComponent[]
   lines       EstimateLine[]
+  coLines     ChangeOrderLine[]
 }
 
 model AssemblyInput {
@@ -382,6 +440,7 @@ model Estimate {
   updatedAt DateTime          @updatedAt
   sections  EstimateSection[]
   options   EstimateOption[]
+  proposals Proposal[]
 }
 
 enum OptionKind {
@@ -433,4 +492,546 @@ model EstimateLine {
   unitCostCents Int             @default(0)
   markupBps     Int             @default(0)
   sort          Int             @default(0)
+}
+
+// ───────────── Sell (Phase 3) ─────────────
+
+model FollowUp {
+  id        String    @id @default(cuid())
+  jobId     String
+  job       Job       @relation(fields: [jobId], references: [id])
+  ownerId   String
+  owner     User      @relation(fields: [ownerId], references: [id])
+  dueAt     DateTime
+  note      String
+  doneAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model SiteVisit {
+  id           String    @id @default(cuid())
+  jobId        String
+  job          Job       @relation(fields: [jobId], references: [id])
+  assignedToId String?
+  assignedTo   User?     @relation(fields: [assignedToId], references: [id])
+  scheduledAt  DateTime
+  completedAt  DateTime?
+  checklist    Json? // { key: boolean }
+  measurements Json? // [{label, value, unit}]
+  clientWishes String?
+  budgetNotes  String?
+  notes        String?
+  createdAt    DateTime  @default(now())
+}
+
+enum DesignStatus {
+  BRIEF
+  CONCEPT
+  REVISIONS
+  APPROVED
+}
+
+model DesignTask {
+  id         String       @id @default(cuid())
+  jobId      String
+  job        Job          @relation(fields: [jobId], references: [id])
+  title      String
+  brief      String?
+  status     DesignStatus @default(BRIEF)
+  assigneeId String?
+  assignee   User?        @relation(fields: [assigneeId], references: [id])
+  dueAt      DateTime?
+  takeoff    Json? // [{ section, assemblyId, inputs: {k: n} }] -> estimate on approval
+  approvedAt DateTime?
+  estimateId String? // estimate generated from this design
+  createdAt  DateTime     @default(now())
+  files      Attachment[]
+}
+
+model ClientComment {
+  id           String      @id @default(cuid())
+  attachmentId String?
+  attachment   Attachment? @relation(fields: [attachmentId], references: [id])
+  entity       String // "DesignFile", "Proposal", "Job"
+  entityId     String
+  authorName   String
+  body         String
+  createdAt    DateTime    @default(now())
+}
+
+enum ProposalStatus {
+  DRAFT
+  SENT
+  VIEWED
+  ACCEPTED
+  DECLINED
+  SUPERSEDED
+}
+
+model Proposal {
+  id                String            @id @default(cuid())
+  jobId             String
+  job               Job               @relation(fields: [jobId], references: [id])
+  estimateId        String
+  estimate          Estimate          @relation(fields: [estimateId], references: [id])
+  number            Int
+  token             String            @unique @default(cuid())
+  status            ProposalStatus    @default(DRAFT)
+  intro             String?
+  terms             String?
+  depositBps        Int
+  schedule          Json // [{ name, kind, bps, trigger? }]
+  imageIds          String[] // attachment ids shown in the proposal
+  validUntil        DateTime?
+  sentAt            DateTime?
+  viewedAt          DateTime?
+  acceptedAt        DateTime?
+  selectedOptionIds String[]
+  createdAt         DateTime          @default(now())
+  baseline          ContractBaseline?
+}
+
+model Signature {
+  id          String   @id @default(cuid())
+  entity      String // "Proposal" | "ChangeOrder"
+  entityId    String
+  signerName  String
+  signerEmail String?
+  method      String // TYPED | DRAWN
+  typedName   String?
+  imageData   String? // data URL for drawn signature
+  consentText String
+  ip          String?
+  userAgent   String?
+  docHash     String // sha256 of the document snapshot signed
+  signedAt    DateTime @default(now())
+
+  @@index([entity, entityId])
+}
+
+model ContractBaseline {
+  id                 String   @id @default(cuid())
+  jobId              String   @unique
+  job                Job      @relation(fields: [jobId], references: [id])
+  proposalId         String   @unique
+  proposal           Proposal @relation(fields: [proposalId], references: [id])
+  estimateId         String
+  selectedOptionIds  String[]
+  contractValueCents Int
+  costCents          Int
+  laborHours         Decimal  @db.Decimal(12, 2)
+  snapshot           Json // sections/lines exactly as sold
+  docHash            String
+  createdAt          DateTime @default(now())
+}
+
+// ───────────── Build (Phase 4) ─────────────
+
+model Crew {
+  id           String          @id @default(cuid())
+  orgId        String
+  org          Organization    @relation(fields: [orgId], references: [id])
+  name         String
+  color        String          @default("#4b6b3c")
+  hoursPerWeek Int             @default(120)
+  members      CrewMember[]
+  blocks       ScheduleBlock[]
+  dailyLogs    DailyLog[]
+}
+
+model CrewMember {
+  id     String  @id @default(cuid())
+  crewId String
+  crew   Crew    @relation(fields: [crewId], references: [id])
+  userId String
+  user   User    @relation(fields: [userId], references: [id])
+  isLead Boolean @default(false)
+
+  @@unique([crewId, userId])
+}
+
+model ScheduleBlock {
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id])
+  crewId    String
+  crew      Crew     @relation(fields: [crewId], references: [id])
+  taskId    String?
+  task      Task?    @relation(fields: [taskId], references: [id])
+  startDate DateTime @db.Date
+  endDate   DateTime @db.Date
+  note      String?
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+model Task {
+  id             String          @id @default(cuid())
+  jobId          String
+  job            Job             @relation(fields: [jobId], references: [id])
+  title          String
+  phase          String // estimate section name or "Change order #n"
+  estimatedHours Decimal         @db.Decimal(10, 2)
+  status         TaskStatus      @default(TODO)
+  sort           Int             @default(0)
+  changeOrderId  String?
+  changeOrder    ChangeOrder?    @relation(fields: [changeOrderId], references: [id])
+  blocks         ScheduleBlock[]
+  timeEntries    TimeEntry[]
+  costEntries    CostEntry[]
+}
+
+model DailyLog {
+  id            String       @id @default(cuid())
+  jobId         String
+  job           Job          @relation(fields: [jobId], references: [id])
+  authorId      String
+  author        User         @relation(fields: [authorId], references: [id])
+  crewId        String?
+  crew          Crew?        @relation(fields: [crewId], references: [id])
+  date          DateTime     @db.Date
+  weather       String?
+  notes         String
+  materialsUsed String?
+  crewSize      Int?
+  createdAt     DateTime     @default(now())
+  photos        Attachment[]
+}
+
+model TimeEntry {
+  id        String     @id @default(cuid())
+  jobId     String
+  job       Job        @relation(fields: [jobId], references: [id])
+  userId    String
+  user      User       @relation(fields: [userId], references: [id])
+  taskId    String?
+  task      Task?      @relation(fields: [taskId], references: [id])
+  clockIn   DateTime
+  clockOut  DateTime?
+  rateCents Int // burdened rate captured at clock-in
+  costEntry CostEntry?
+}
+
+enum POStatus {
+  DRAFT
+  ORDERED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id        String              @id @default(cuid())
+  jobId     String
+  job       Job                 @relation(fields: [jobId], references: [id])
+  vendorId  String
+  vendor    Vendor              @relation(fields: [vendorId], references: [id])
+  number    Int
+  status    POStatus            @default(DRAFT)
+  neededBy  DateTime?
+  orderedAt DateTime?
+  createdAt DateTime            @default(now())
+  lines     PurchaseOrderLine[]
+  receipts  MaterialReceipt[]
+}
+
+model PurchaseOrderLine {
+  id            String        @id @default(cuid())
+  poId          String
+  po            PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  itemId        String?
+  item          CatalogItem?  @relation(fields: [itemId], references: [id])
+  description   String
+  quantity      Decimal       @db.Decimal(14, 4)
+  unit          String
+  unitCostCents Int
+}
+
+model MaterialReceipt {
+  id          String         @id @default(cuid())
+  jobId       String
+  job         Job            @relation(fields: [jobId], references: [id])
+  vendorId    String?
+  vendor      Vendor?        @relation(fields: [vendorId], references: [id])
+  poId        String?
+  po          PurchaseOrder? @relation(fields: [poId], references: [id])
+  receivedAt  DateTime
+  amountCents Int
+  description String
+  costEntry   CostEntry?
+}
+
+// ───────────── Change orders (Phase 5) ─────────────
+
+enum ChangeOrderStatus {
+  DRAFT
+  SENT
+  APPROVED
+  REJECTED
+  VOID
+}
+
+enum CoBilling {
+  NEXT_INVOICE
+  ON_APPROVAL
+}
+
+model ChangeOrder {
+  id                 String            @id @default(cuid())
+  jobId              String
+  job                Job               @relation(fields: [jobId], references: [id])
+  number             Int
+  title              String
+  reason             String?
+  status             ChangeOrderStatus @default(DRAFT)
+  token              String            @unique @default(cuid())
+  scheduleImpactDays Int               @default(0)
+  billing            CoBilling         @default(NEXT_INVOICE)
+  sentAt             DateTime?
+  approvedAt         DateTime?
+  rejectedAt         DateTime?
+  createdAt          DateTime          @default(now())
+  lines              ChangeOrderLine[]
+  tasks              Task[]
+  billingItems       BillingItem[]
+
+  @@unique([jobId, number])
+}
+
+model ChangeOrderLine {
+  id            String            @id @default(cuid())
+  changeOrderId String
+  changeOrder   ChangeOrder       @relation(fields: [changeOrderId], references: [id], onDelete: Cascade)
+  parentLineId  String?
+  parent        ChangeOrderLine?  @relation("COLineChildren", fields: [parentLineId], references: [id], onDelete: Cascade)
+  children      ChangeOrderLine[] @relation("COLineChildren")
+  itemId        String?
+  item          CatalogItem?      @relation(fields: [itemId], references: [id])
+  assemblyId    String?
+  assembly      Assembly?         @relation(fields: [assemblyId], references: [id])
+  inputs        Json?
+  section       String            @default("Change")
+  description   String
+  type          ItemType          @default(OTHER)
+  quantity      Decimal           @db.Decimal(14, 4) // negative = removal
+  unit          String
+  wasteBps      Int               @default(0)
+  unitCostCents Int               @default(0)
+  markupBps     Int               @default(0)
+  sort          Int               @default(0)
+}
+
+// ───────────── Money (Phase 6) ─────────────
+
+enum CostType {
+  LABOR
+  MATERIAL
+  EQUIPMENT
+  SUB
+  OTHER
+  WARRANTY
+}
+
+model CostEntry {
+  id              String           @id @default(cuid())
+  jobId           String
+  job             Job              @relation(fields: [jobId], references: [id])
+  type            CostType
+  amountCents     Int
+  date            DateTime
+  description     String
+  taskId          String?
+  task            Task?            @relation(fields: [taskId], references: [id])
+  vendorId        String?
+  vendor          Vendor?          @relation(fields: [vendorId], references: [id])
+  timeEntryId     String?          @unique
+  timeEntry       TimeEntry?       @relation(fields: [timeEntryId], references: [id], onDelete: Cascade)
+  receiptId       String?          @unique
+  receipt         MaterialReceipt? @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  warrantyVisitId String?          @unique
+  warrantyVisit   WarrantyVisit?   @relation(fields: [warrantyVisitId], references: [id], onDelete: Cascade)
+  createdAt       DateTime         @default(now())
+}
+
+enum BillingKind {
+  DEPOSIT
+  MILESTONE
+  PROGRESS
+  FINAL
+  CHANGE_ORDER
+}
+
+model BillingItem {
+  id            String       @id @default(cuid())
+  jobId         String
+  job           Job          @relation(fields: [jobId], references: [id])
+  name          String
+  kind          BillingKind
+  bps           Int? // % of base contract value
+  amountCents   Int? // fixed amount (change orders)
+  trigger       JobStage? // suggested stage to bill at
+  sort          Int          @default(0)
+  changeOrderId String?
+  changeOrder   ChangeOrder? @relation(fields: [changeOrderId], references: [id])
+  attachToId    String? // CO item riding on a milestone
+  invoiceId     String?
+  invoice       Invoice?     @relation(fields: [invoiceId], references: [id])
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PARTIAL
+  PAID
+  VOID
+}
+
+model Invoice {
+  id                     String        @id @default(cuid())
+  jobId                  String
+  job                    Job           @relation(fields: [jobId], references: [id])
+  number                 Int
+  token                  String        @unique @default(cuid())
+  status                 InvoiceStatus @default(DRAFT)
+  kind                   BillingKind
+  issuedAt               DateTime?
+  dueAt                  DateTime?
+  subtotalCents          Int
+  retainageHeldCents     Int           @default(0)
+  retainageReleasedCents Int           @default(0)
+  totalCents             Int // amount due = subtotal - held + released
+  memo                   String?
+  createdAt              DateTime      @default(now())
+  lines                  InvoiceLine[]
+  payments               Payment[]
+  items                  BillingItem[]
+  reminders              Int           @default(0)
+  lastReminderAt         DateTime?
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  description String
+  amountCents Int
+  sort        Int     @default(0)
+}
+
+enum PaymentMethod {
+  CARD
+  ACH
+  CHECK
+  CASH
+  OTHER
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice       @relation(fields: [invoiceId], references: [id])
+  amountCents Int // applied to the invoice
+  feeCents    Int           @default(0) // processing fee passed to client (not applied)
+  method      PaymentMethod
+  reference   String? // check number, Stripe id
+  receivedAt  DateTime      @default(now())
+  testMode    Boolean       @default(false)
+}
+
+enum CommissionBasis {
+  PRICE
+  GROSS_PROFIT
+}
+
+enum CommissionTrigger {
+  ON_SIGNING
+  ON_COLLECTION
+}
+
+model CommissionRule {
+  id           String              @id @default(cuid())
+  userId       String
+  user         User                @relation(fields: [userId], references: [id])
+  basis        CommissionBasis
+  rateBps      Int
+  minMarginBps Int? // only pay if estimated margin >= this
+  trigger      CommissionTrigger
+  active       Boolean             @default(true)
+  createdAt    DateTime            @default(now())
+  accruals     CommissionAccrual[]
+}
+
+model CommissionAccrual {
+  id          String         @id @default(cuid())
+  jobId       String
+  job         Job            @relation(fields: [jobId], references: [id])
+  userId      String
+  user        User           @relation(fields: [userId], references: [id])
+  ruleId      String
+  rule        CommissionRule @relation(fields: [ruleId], references: [id])
+  amountCents Int
+  basisCents  Int
+  source      String // "signing", "change_order:<id>", "payment:<id>"
+  earnedAt    DateTime       @default(now())
+  paidAt      DateTime?
+
+  @@unique([ruleId, source])
+}
+
+// ───────────── Close out (Phase 7) ─────────────
+
+model WarrantyPeriod {
+  id       String   @id @default(cuid())
+  jobId    String   @unique
+  job      Job      @relation(fields: [jobId], references: [id])
+  startsAt DateTime
+  endsAt   DateTime
+  months   Int
+}
+
+model WarrantyVisit {
+  id          String     @id @default(cuid())
+  jobId       String
+  job         Job        @relation(fields: [jobId], references: [id])
+  kind        String // SCHEDULED | CLIENT_ISSUE
+  scheduledAt DateTime?
+  completedAt DateTime?
+  issue       String?
+  reportedBy  String?
+  resolution  String?
+  costCents   Int        @default(0)
+  createdAt   DateTime   @default(now())
+  costEntry   CostEntry?
+}
+
+model IntegrationSync {
+  id         String       @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id])
+  provider   String       @default("QBO")
+  entity     String // Customer, Invoice, Payment, Bill, Vendor
+  entityId   String
+  externalId String?
+  direction  String       @default("PUSH")
+  status     String // OK | ERROR | PENDING
+  mode       String // LIVE | SIMULATED
+  error      String?
+  payload    Json?
+  syncedAt   DateTime     @default(now())
+
+  @@unique([provider, entity, entityId])
+}
+
+model OutboxMessage {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id])
+  to        String
+  subject   String
+  body      String
+  jobId     String?
+  createdAt DateTime     @default(now())
 }

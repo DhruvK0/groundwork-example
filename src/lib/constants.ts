@@ -1,0 +1,1 @@
+export const CHECKLIST = [["access", "Equipment access measured"], ["utilities", "Utilities / locates noted"], ["drainage", "Drainage observed"], ["grades", "Grades and slopes measured"], ["sun", "Sun / shade noted"], ["hoa", "HOA or permit needs checked"]] as const;

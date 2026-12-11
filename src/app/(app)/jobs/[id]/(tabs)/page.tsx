@@ -6,8 +6,8 @@ import { canSeeCost, canViewJob, hasJobScope, canManageJobs, canManageGuests, ca
 import { TRANSITIONS, STAGE_LABEL, LOST_REASONS, isBackward, type Stage } from "@/lib/lifecycle";
 import { estimateTotals } from "@/lib/estimate-math";
 import { fmtMoney, fmtPct } from "@/lib/money";
-import { Card, PageHeader, StageBadge, Badge, Empty, ErrorBanner } from "@/components/ui";
-import { transitionAction, uploadAttachmentAction, addCommentAction, grantGuestAction, revokeGuestAction, createEstimateAction, updateJobTeamAction, setPrimaryEstimateAction } from "../../../actions";
+import { Card, Badge, Empty, ErrorBanner } from "@/components/ui";
+import { transitionAction, uploadAttachmentAction, addCommentAction, grantGuestAction, revokeGuestAction, createEstimateAction, updateJobTeamAction, setPrimaryEstimateAction } from "../../../../actions";
 
 const fmtDate = (d: Date) => d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 const fmtSize = (b: number) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.ceil(b / 1e3)} KB`);
@@ -38,11 +38,6 @@ export default async function JobPage({ params, searchParams }: { params: Promis
 
   return (
     <div>
-      <PageHeader
-        crumbs={[{ href: "/jobs", label: "Jobs" }]}
-        title={<span className="flex items-center gap-3">#{job.number} {job.name} <StageBadge stage={job.stage} /></span>}
-        subtitle={<>{job.client.name} · {job.property.street}, {job.property.city}, {job.property.state} {job.property.zip} · {job.jobType}</>}
-      />
       <ErrorBanner error={error} />
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">

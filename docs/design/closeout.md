@@ -1,0 +1,5 @@
+# Design note: Close out (Phase 7) — warranty, QuickBooks, owner dashboard
+
+- **Warranty**: entering WARRANTY (from CLOSED) starts a period whose length comes from the job type (org table; default 12 months, hardscape/walls 24). Visits are auto-scheduled at 6 and 12 months; clients report issues from their portal; each visit can carry cost (WARRANTY cost entries) so warranty cost per job type is reportable.
+- **QuickBooks**: adapter with two modes. *Live* (OAuth tokens configured) calls the QBO v3 API; *Simulated* (default for the demo) records what would be sent. Every synced record gets an IntegrationSync row (entity, external id, status, error, payload). Item types map to QBO items/accounts in settings. Push: customers, invoices, payments, vendor bills (material receipts, sub costs). Pull: payments entered in QBO.
+- **Owner dashboard**: pipeline, backlog ($ and crew-weeks), win rate + lost reasons, gross margin by job type (estimated vs actual), cash collected (30/90 days), AR, commissions owed, warranty cost.
