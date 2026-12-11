@@ -1,9 +1,7 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { prisma } from "@/lib/db";
 import { getCurrentUser, toActor } from "@/lib/session";
 import { canViewJob } from "@/lib/permissions";
-import { UPLOAD_DIR } from "@/lib/uploads";
+import { getFile } from "@/lib/uploads";
 
 // Staff and guests: by session + job permission. Clients: by proposal or portal token (?t=), limited to files shared with them.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -22,7 +20,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (user && user.orgId === a.job.orgId && canViewJob(toActor(user), a.jobId)) ok = true;
   }
   if (!ok) return new Response("Not found", { status: 404 });
-  const buf = await readFile(path.join(UPLOAD_DIR, path.basename(a.storageKey))).catch(() => null);
+  const buf = await getFile(a.storageKey);
   if (!buf) return new Response("File missing", { status: 404 });
   const inline = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"].includes(a.mime);
   return new Response(new Uint8Array(buf), { headers: { "Content-Type": a.mime, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${a.filename.replace(/["\r\n]/g, "")}"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" } });

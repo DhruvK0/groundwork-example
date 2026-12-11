@@ -58,7 +58,7 @@ warranty cost, gross margin by job type, actual vs estimated).
 3. Seed densities/coverages are typical published values; prices, markups and burdened rates are placeholders
    (materials 55%, labor 85%, equipment 45%, subs 25%; target margin 40%).
 4. Alternates are priced as add-ons on top of base; the client picks at most one per group on the proposal.
-5. Files stored on local disk; swap for S3-style storage before deploying.
+5. Uploaded files are stored in Postgres (4 MB each) so the app runs on Vercel; move to object storage for production.
 6. Payments run in test mode without Stripe keys; QuickBooks runs simulated without Intuit keys; email goes to an outbox.
 7. Card fee pass-through is off by default because surcharging rules vary by state and card network.
 8. Default payment schedule: deposit (30%), project start 55% of the rest, substantial completion 35%, final the remainder.
