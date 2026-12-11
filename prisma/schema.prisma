@@ -1035,3 +1035,10 @@ model OutboxMessage {
   jobId     String?
   createdAt DateTime     @default(now())
 }
+
+/// Uploaded file bytes. Kept in Postgres so the app runs on serverless hosts with no writable disk.
+model FileBlob {
+  key       String   @id
+  data      Bytes
+  createdAt DateTime @default(now())
+}

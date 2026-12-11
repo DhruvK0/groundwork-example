@@ -6,10 +6,9 @@ import { s, opt, n, ctx, need, attempt, fail } from "./util";
 import { scheduleBlock, moveBlock, clockIn, clockOut, createPurchaseOrders, receivePurchaseOrder, recordReceipt } from "@/lib/build";
 import { audit } from "@/lib/audit";
 import { toCents } from "@/lib/money";
-import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { UPLOAD_DIR } from "@/lib/uploads";
+import { putFile } from "@/lib/uploads";
 
 const PM = ["OWNER", "PM", "OFFICE"];
 
@@ -63,11 +62,10 @@ export async function dailyLogAction(f: FormData) {
   const crew = await prisma.crewMember.findFirst({ where: { userId: user.id } });
   const log = await prisma.dailyLog.create({ data: { jobId, authorId: user.id, crewId: crew?.crewId ?? null, date: new Date(s(f, "date") || new Date().toISOString().slice(0, 10)), weather: opt(f, "weather"), notes: s(f, "notes") || "(no notes)", materialsUsed: opt(f, "materialsUsed"), crewSize: s(f, "crewSize") ? n(f, "crewSize") : null } });
   const files = f.getAll("photos").filter((x): x is File => x instanceof File && x.size > 0);
-  if (files.length) await mkdir(UPLOAD_DIR, { recursive: true });
   for (const file of files) {
-    if (file.size > 25 * 1024 * 1024) continue;
+    if (file.size > 4 * 1024 * 1024) continue;
     const key = `${randomUUID()}${path.extname(file.name).replace(/[^.\w]/g, "").slice(0, 10)}`;
-    await writeFile(path.join(UPLOAD_DIR, key), Buffer.from(await file.arrayBuffer()));
+    await putFile(key, Buffer.from(await file.arrayBuffer()));
     await prisma.attachment.create({ data: { jobId, uploaderId: user.id, kind: "PHOTO", filename: file.name.slice(0, 200), mime: file.type || "application/octet-stream", sizeBytes: file.size, storageKey: key, dailyLogId: log.id } });
   }
   revalidatePath(`/jobs/${jobId}/build`); revalidatePath("/crew");

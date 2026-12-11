@@ -3,7 +3,6 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
-import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/db";
@@ -14,7 +13,7 @@ import { canEditCatalog, canEditEstimate, canManageGuests, canManageJobs, canVie
 import { toCents, pctToBps } from "@/lib/money";
 import type { Stage, LostReason } from "@/lib/lifecycle";
 import { evaluateFormula, formulaVariables } from "@/lib/formula";
-import { UPLOAD_DIR } from "@/lib/uploads";
+import { putFile } from "@/lib/uploads";
 
 const D = (n: number) => new Prisma.Decimal(n);
 const s = (f: FormData, k: string) => (f.get(k) as string | null)?.trim() ?? "";
@@ -103,7 +102,7 @@ export async function transitionAction(f: FormData) {
 }
 
 // ───────── Attachments & comments ─────────
-const MAX_UPLOAD = 25 * 1024 * 1024;
+const MAX_UPLOAD = 4 * 1024 * 1024; // serverless request bodies are capped around 4.5 MB
 
 export async function uploadAttachmentAction(f: FormData) {
   const { user, actor } = await ctx();
@@ -112,11 +111,10 @@ export async function uploadAttachmentAction(f: FormData) {
   if (!canViewJob(actor, jobId) || !hasJobScope(actor, jobId, "UPLOAD_FILES")) throw new Error("Not allowed");
   const files = f.getAll("file").filter((x): x is File => x instanceof File && x.size > 0);
   if (!files.length) fail(`/jobs/${jobId}`, "Choose a file to upload.");
-  await mkdir(UPLOAD_DIR, { recursive: true });
   for (const file of files) {
-    if (file.size > MAX_UPLOAD) fail(`/jobs/${jobId}`, `${file.name} is over 25 MB.`);
+    if (file.size > MAX_UPLOAD) fail(`/jobs/${jobId}`, `${file.name} is over 4 MB.`);
     const key = `${randomUUID()}${path.extname(file.name).replace(/[^.\w]/g, "").slice(0, 10)}`;
-    await writeFile(path.join(UPLOAD_DIR, key), Buffer.from(await file.arrayBuffer()));
+    await putFile(key, Buffer.from(await file.arrayBuffer()));
     await prisma.$transaction(async (tx) => {
       const a = await tx.attachment.create({ data: { jobId, uploaderId: user.id, kind: (s(f, "kind") || "OTHER") as never, filename: file.name.slice(0, 200), mime: file.type || "application/octet-stream", sizeBytes: file.size, storageKey: key } });
       await audit(tx, { orgId: user.orgId, actorId: user.id, entity: "Attachment", entityId: a.id, jobId, action: "upload", data: { filename: a.filename, kind: a.kind } });
